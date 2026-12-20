@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>尾牙現場互動抽獎系統</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @keyframes revealPop {
+      0% { transform: scale(0.82); opacity: 0; }
+      65% { transform: scale(1.05); opacity: 1; }
+      100% { transform: scale(1); opacity: 1; }
+    }
+    .animate-reveal { animation: revealPop 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+  </style>
+</head>
+<body class="bg-gradient-to-br from-slate-950 via-indigo-950 to-purple-950 min-h-screen text-white flex flex-col items-center justify-between p-4 md:p-6">
+  <div class="max-w-6xl w-full text-center">
+    <header class="mb-4 flex flex-col items-center">
+      <h1 class="text-3xl md:text-5xl font-extrabold mb-3 tracking-wide text-yellow-400">🏆 尾牙現場幸運大抽獎 🏆</h1>
+
+      <div id="quota-grid" class="w-full bg-white/5 backdrop-blur-md p-3 rounded-2xl border border-white/10 mb-3 grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2 text-xs">
+        <div class="col-span-full text-slate-400 py-2">正在讀取 Prizes 獎項清單...</div>
+      </div>
+
+      <div class="w-full flex flex-wrap justify-center items-center gap-3 bg-white/10 backdrop-blur-md p-3 rounded-2xl border border-white/20">
+        <span class="text-slate-300 font-bold">目前抽獎項目：</span>
+        <select id="prize-select" onchange="handlePrizeChange()" class="bg-slate-900 text-yellow-300 font-bold text-base md:text-lg px-4 py-2 rounded-xl border border-yellow-500/50 focus:outline-none"></select>
+        <button type="button" id="sound-toggle-btn" onclick="toggleSound()" class="bg-emerald-700 hover:bg-emerald-600 text-white px-4 py-2 rounded-xl text-sm font-bold transition">
+          🔊 音效：開
+        </button>
+        <button type="button" id="refresh-btn" onclick="initData()" class="bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-xl text-sm transition disabled:opacity-50">
+          🔄 重新整理資料
+        </button>
+      </div>
+    </header>
+
+    <p id="status-text" class="text-slate-300 text-sm mb-4">正在向 Google 試算表同步獎項與名單...</p>
+
+    <!-- 抽獎主畫面大框框 -->
+    <div id="stage-box" class="bg-white/10 backdrop-blur-md border border-white/20 rounded-3xl p-6 md:p-8 shadow-2xl mb-6 min-h-[260px] flex flex-col items-center justify-center transition-all">
+      <div id="winner-id" class="w-full mb-3"></div>
+      <div id="winner-name" class="text-2xl md:text-4xl font-black text-yellow-300 tracking-wider">準備開始</div>
+      <div id="payout-banner" class="mt-3 text-sm md:text-base font-bold hidden"></div>
+    </div>
+
+    <div class="flex justify-center gap-4 mb-6">
+      <button type="button" id="draw-btn" onclick="startBatchDraw()" disabled
+        class="bg-yellow-500 hover:bg-yellow-400 text-slate-950 text-2xl font-extrabold px-12 py-4 rounded-2xl shadow-xl transition transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed">
+        🎲 抽出此獎項名額
+      </button>
+    </div>
+
+    <div id="winners-grid" class="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2 text-left"></div>
+  </div>
+
+  <footer class="text-slate-500 text-xs mt-6">
+    台灣康肯環保設備股份有限公司 · 尾牙現場抽獎系統
+  </footer>
+
+  <script>
+    const WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzwJUS6uq1-Xf8_et7200ODZ1Ljpxja6iL1jD8bWx_vZboAI6qN8yG3C3mwdzEFgSmS/exec";
+    const STAGE_NOTE = "請先上台領獎，並攜帶身分證件至服務台簽名";
+    const ONSITE_NOTE = "現場領獎（請攜帶身分證件至服務台）";
+    const PAYOUT_NOTE = "2027年1月22日(五) 匯入薪資帳戶";
+
+    let prizesConfig = [];
+    let allCheckedInList = [];
+    let mainPrizePool = [];
+    let bonusPool = [];
+    let allWinners = {};
+    let voidedByPrize = {};
+    let isDrawing = false;
+
+    // ----------------------------------------------------
+    // Web Audio API 內建抽獎音效模組（免外部音檔）
+    // ----------------------------------------------------
+    let audioCtx = null;
+    let soundEnabled = true;
+
+    function ensureAudioCtx() {
+      if (!soundEnabled) return null;
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) return null;
+      if (!audioCtx) audioCtx = new AudioContextClass();
+      if (audioCtx.state === "suspended") audioCtx.resume().catch(function() {});
+      return audioCtx;
+    }
+
+    function toggleSound() {
+      soundEnabled = !soundEnabled;
+      const btn = document.getElementById("sound-toggle-btn");
+      if (soundEnabled) {
+        btn.className = "bg-emerald-700 hover:bg-emerald-600 text-white px-4 py-2 rounded-xl text-sm font-bold transition";
+        btn.textContent = "🔊 音效：開";
+        playPop(0);
+      } else {
+        btn.className = "bg-slate-700 hover:bg-slate-600 text-slate-300 px-4 py-2 rounded-xl text-sm font-bold transition";
+        btn.textContent = "🔇 音效：關";
+      }
+    }
+
+    // 洗牌滾動短音（Tick）
+    function playTick(pitchOffset) {
+      const ctx = ensureAudioCtx();
+      if (!ctx) return;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(520 + (pitchOffset || 0) * 18, ctx.currentTime);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.045);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.05);
+    }
+
+    // 逐碼鎖定沉穩音（Lock）
+    function playLock() {
+      const ctx = ensureAudioCtx();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "square";
+      osc.frequency.setValueAtTime(240, now);
+      osc.frequency.exponentialRampToValueAtTime(660, now + 0.08);
+      gain.gain.setValueAtTime(0.14, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.17);
+    }
+
+    // 單張卡片彈出清脆音（Pop）
+    function playPop(stepIndex) {
+      const ctx = ensureAudioCtx();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      const baseFreq = 523.25 + ((stepIndex || 0) % 8) * 35;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(baseFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.25, now + 0.1);
+      gain.gain.setValueAtTime(0.15, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.22);
+    }
+
+    // 中獎歡呼和弦（Fanfare）
+    function playFanfare() {
+      const ctx = ensureAudioCtx();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      notes.forEach(function(freq, i) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "triangle";
+        const start = now + i * 0.09;
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.linearRampToValueAtTime(0.16, start + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.55);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.58);
+      });
+    }
+
+    window.addEventListener("DOMContentLoaded", initData);
+
+    // 頭獎～五獎 + 主管獎（董事長/總經理/副總經理/協理/經理）逐碼揭曉；其餘（含六獎）統一採「洗牌 2.5 秒 → 依序彈出」
+    function getRevealMode(prizeName) {
+      const s = String(prizeName || "").trim();
+      if (
+        /^(頭獎|二獎|三獎|四獎|五獎|第一獎|第二獎|第三獎|第四獎|第五獎|1獎|2獎|3獎|4獎|5獎)/.test(s) ||
+        s.includes("頭獎") ||
+        s.includes("董事長獎") ||
+        s.includes("總經理獎") ||
+        s.includes("副總經理獎") ||
+        s.includes("協理獎") ||
+        s.includes("經理獎")
+      ) {
+        return "CHAR_BY_CHAR";
+      }
+      return "SHUFFLE_STAGGER";
+    }
+
+    function getPayoutInfo(prizeName) {
+      const cfg = getPrizeConfig(prizeName);
+      const raw = String(cfg.payout || "").trim();
+      if (raw.includes("上台")) return { type: "stage", text: STAGE_NOTE };
+      if (raw.includes("現場")) return { type: "onsite", text: ONSITE_NOTE };
+      if (raw.includes("匯入") || raw.includes("薪資")) return { type: "payroll", text: PAYOUT_NOTE };
+      if (prizeName === "協理獎-8000元" || prizeName === "經理獎-5000元") return { type: "onsite", text: ONSITE_NOTE };
+      const amt = Number(cfg.amount) || 0;
+      if (amt >= 10000) return { type: "onsite", text: ONSITE_NOTE };
+      return { type: "payroll", text: PAYOUT_NOTE };
+    }
+
+    function setPayoutBanner(prizeName) {
+      const el = document.getElementById("payout-banner");
+      const info = getPayoutInfo(prizeName);
+      const styleClass = info.type === "stage"
+        ? "bg-amber-500/20 text-amber-200 border border-amber-400/50"
+        : info.type === "onsite"
+          ? "bg-rose-500/20 text-rose-200 border border-rose-400/40"
+          : "bg-emerald-500/20 text-emerald-200 border border-emerald-400/40";
+      el.className = "mt-3 px-4 py-1.5 rounded-full text-sm md:text-base font-bold " + styleClass;
+      el.textContent = "領獎方式：" + info.text;
+      el.classList.remove("hidden");
+    }
+
+    function getGridColsClass(totalCount) {
+      if (totalCount === 1) return "grid-cols-1 max-w-md mx-auto";
+      if (totalCount === 2) return "grid-cols-1 sm:grid-cols-2 max-w-2xl mx-auto";
+      if (totalCount <= 6) return "grid-cols-1 sm:grid-cols-2 md:grid-cols-3 max-w-4xl mx-auto";
+      return "grid-cols-2 sm:grid-cols-3 md:grid-cols-4";
+    }
+
+    function buildSingleCardHtml(w, isSingle) {
+      const dept = w.dept
+        ? '<div class="' + (isSingle ? "text-sm md:text-base" : "text-xs") + ' text-indigo-200 truncate">' + escapeAttr(w.dept) + '</div>'
+        : "";
+      return '<div class="animate-reveal bg-slate-900/80 border border-yellow-400/40 rounded-2xl ' + (isSingle ? "px-6 py-5" : "px-3 py-2.5") + ' text-center shadow">' +
+        dept +
+        '<div class="' + (isSingle ? "text-3xl md:text-4xl" : "text-lg md:text-xl") + ' font-black text-yellow-300 leading-tight">' + escapeAttr(w.name) + '</div>' +
+        '<div class="font-mono ' + (isSingle ? "text-xl md:text-2xl mt-1" : "text-sm mt-0.5") + ' text-amber-200">(' + escapeAttr(w.id) + ')</div>' +
+        '</div>';
+    }
+
+    function renderWinnerCardsGrid(items) {
+      const count = items.length;
+      const colsClass = getGridColsClass(count);
+      const isSingle = count === 1;
+      return '<div class="grid ' + colsClass + ' gap-2.5 w-full">' +
+        items.map(function(w) { return buildSingleCardHtml(w, isSingle); }).join("") +
+        "</div>";
+    }
+
+    function clearStage(prizeName, isDone) {
+      document.getElementById("winner-id").innerHTML = "";
+      document.getElementById("payout-banner").classList.add("hidden");
+      const nameEl = document.getElementById("winner-name");
+      if (!prizeName) {
+        nameEl.textContent = "準備開始";
+      } else if (isDone) {
+        nameEl.textContent = "✨【" + prizeName + "】已抽完";
+      } else {
+        nameEl.textContent = "準備抽出【" + prizeName + "】";
+      }
+    }
+
+    function handlePrizeChange() {
+      updatePoolDisplay(true);
+    }
+
+    function sleep(ms) {
+      return new Promise(function(resolve) { setTimeout(resolve, ms); });
+    }
+
+    async function initData() {
+      if (isDrawing) return;
+      const statusText = document.getElementById("status-text");
+      statusText.innerHTML = "⏳ 正在向 Google 試算表同步 Prizes 獎項與報到名單...";
+
+      try {
+        const ts = "_t=" + Date.now();
+        const [resPrizes, resChecked, resWinners] = await Promise.all([
+          fetch(WEB_APP_URL + "?action=getPrizes&" + ts),
+          fetch(WEB_APP_URL + "?action=getCheckedIn&" + ts),
+          fetch(WEB_APP_URL + "?action=getWinners&" + ts)
+        ]);
+        const dataPrizes = await resPrizes.json();
+        const dataChecked = await resChecked.json();
+        const dataWinners = await resWinners.json();
+
+        if (dataPrizes.status !== "success" || !Array.isArray(dataPrizes.prizes) || dataPrizes.prizes.length === 0) {
+          statusText.innerHTML = "❌ 讀取 Prizes 工作表失敗";
+          return;
+        }
+        if (dataChecked.status !== "success") {
+          statusText.innerHTML = "❌ 讀取報到名單失敗";
+          return;
+        }
+
+        const prevSelected = document.getElementById("prize-select").value;
+        prizesConfig = dataPrizes.prizes;
+        allCheckedInList = dataChecked.list || [];
+
+        const nextWinners = {};
+        const nextVoided = {};
+        prizesConfig.forEach(function(p) {
+          nextWinners[p.name] = [];
+          nextVoided[p.name] = voidedByPrize[p.name] || [];
+        });
+
+        if (dataWinners.status === "success" && Array.isArray(dataWinners.winners)) {
+          dataWinners.winners.forEach(function(w) {
+            if (nextWinners[w.prize] && !nextWinners[w.prize].some(function(item) { return String(item.id) === String(w.id); })) {
+              nextWinners[w.prize].push({ id: w.id, name: w.name });
+            }
+          });
+        }
+
+        allWinners = nextWinners;
+        voidedByPrize = nextVoided;
+
+        buildPrizeControls(prevSelected);
+        updateWinnerUI();
+        updatePoolDisplay(false);
+      } catch (err) {
+        statusText.innerHTML = "❌ 連線錯誤，請確認網址或網路狀況";
+      }
+    }
+
+    function escapeAttr(str) {
+      return String(str ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+    }
+
+    function buildPrizeControls(prevSelected) {
+      const quotaGrid = document.getElementById("quota-grid");
+      const selectEl = document.getElementById("prize-select");
+      const winnersGrid = document.getElementById("winners-grid");
+
+      quotaGrid.innerHTML = prizesConfig.map(function(p) {
+        const isBonus = p.pool === "加碼池";
+        return '<div class="' + (isBonus ? "bg-pink-950/30 border-pink-500/30" : "bg-slate-900/80 border-white/15") + ' border rounded-xl p-2">' +
+          '<label class="' + (isBonus ? "text-pink-300" : "text-slate-300") + ' block truncate mb-1" title="' + escapeAttr(p.name) + '">' + escapeAttr(p.name) + '</label>' +
+          '<input type="number" data-prize="' + escapeAttr(p.name) + '" value="' + p.quota + '" min="1" onchange="updatePoolDisplay(false)" class="w-full bg-slate-950 text-center font-bold ' + (isBonus ? "text-pink-300" : "text-yellow-300") + ' py-1 rounded border border-white/20">' +
+          '</div>';
+      }).join("");
+
+      selectEl.innerHTML = prizesConfig.map(function(p) {
+        const tag = p.pool === "加碼池" ? "🔥 加碼池：" : "🎁 主獎池：";
+        return '<option value="' + escapeAttr(p.name) + '">' + tag + escapeAttr(p.name) + '（' + p.quota + '名）</option>';
+      }).join("");
+
+      if (prevSelected && prizesConfig.some(function(p) { return p.name === prevSelected; })) {
+        selectEl.value = prevSelected;
+      }
+
+      winnersGrid.innerHTML = prizesConfig.map(function(p) {
+        const isBonus = p.pool === "加碼池";
+        const safeId = encodeURIComponent(p.name);
+        return '<div class="' + (isBonus ? "bg-pink-950/40 border-pink-500/30" : "bg-black/40 border-white/10") + ' border rounded-xl p-2.5 flex flex-col">' +
+          '<h4 class="' + (isBonus ? "text-pink-400 border-pink-500/20" : "text-yellow-400 border-white/10") + ' font-bold border-b pb-1 mb-1 text-center text-xs truncate" title="' + escapeAttr(p.name) + '">' + escapeAttr(p.name) + '</h4>' +
+          '<ul id="list-' + safeId + '" class="space-y-1 text-xs text-slate-300 overflow-y-auto max-h-40"></ul>' +
+          '</div>';
+      }).join("");
+    }
+
+    function getPrizeConfig(prizeName) {
+      return prizesConfig.find(function(p) { return p.name === prizeName; }) || { name: prizeName, quota: 1, amount: 0, pool: "主獎池", payout: "" };
+    }
+
+    function getLimit(prizeName) {
+      const inputs = document.querySelectorAll("#quota-grid input[type='number']");
+      for (let i = 0; i < inputs.length; i++) {
+        if (inputs[i].getAttribute("data-prize") === prizeName) return parseInt(inputs[i].value, 10) || 1;
+      }
+      return getPrizeConfig(prizeName).quota || 1;
+    }
+
+    function updatePoolDisplay(shouldClearStage) {
+      if (isDrawing) return;
+      const prizeName = document.getElementById("prize-select").value;
+      const statusText = document.getElementById("status-text");
+      const drawBtn = document.getElementById("draw-btn");
+      const cfg = getPrizeConfig(prizeName);
+
+      if (!prizeName || allCheckedInList.length === 0) {
+        statusText.innerHTML = "⚠️ 目前尚無任何具備正式抽獎資格的已報到人員";
+        drawBtn.disabled = true;
+        if (shouldClearStage) clearStage(prizeName, false);
+        return;
+      }
+
+      const currentLimit = getLimit(prizeName);
+      const currentCount = (allWinners[prizeName] || []).length;
+      const remainCount = currentLimit - currentCount;
+
+      if (shouldClearStage) {
+        clearStage(prizeName, remainCount <= 0);
+      }
+
+      if (remainCount <= 0) {
+        statusText.innerHTML = "✨ 【" + prizeName + "】已全數抽出！(共 " + currentCount + "/" + currentLimit + " 名)";
+        drawBtn.disabled = true;
+        drawBtn.innerHTML = "✨ 此獎項已抽完";
+        return;
+      }
+
+      const mode = getRevealMode(prizeName);
+      const modeTag = mode === "CHAR_BY_CHAR" ? "（逐碼揭曉）" : "";
+      drawBtn.innerHTML = currentCount > 0 ? "🎲 補抽剩餘 " + remainCount + " 位名額" + modeTag : "🎲 抽出此獎項名額" + modeTag;
+
+      const currentPrizeVoided = voidedByPrize[prizeName] || [];
+      if (cfg.pool === "加碼池") {
+        const bonusNames = prizesConfig.filter(function(p) { return p.pool === "加碼池"; }).map(function(p) { return p.name; });
+        const wonIds = new Set();
+        bonusNames.forEach(function(n) { (allWinners[n] || []).forEach(function(w) { wonIds.add(String(w.id).trim().toLowerCase()); }); });
+        bonusPool = allCheckedInList.filter(function(emp) {
+          const k = String(emp.id).trim().toLowerCase();
+          return !wonIds.has(k) && !currentPrizeVoided.includes(k);
+        });
+        statusText.innerHTML = "🔥 【" + prizeName + "】（加碼池）目標 " + currentLimit + " 名 | 已抽 " + currentCount + " 名 | 可參與剩餘：<span class='text-pink-300 font-bold'>" + bonusPool.length + "</span> 位";
+        drawBtn.disabled = bonusPool.length === 0;
+      } else {
+        const mainNames = prizesConfig.filter(function(p) { return p.pool === "主獎池"; }).map(function(p) { return p.name; });
+        const wonIds = new Set();
+        mainNames.forEach(function(n) { (allWinners[n] || []).forEach(function(w) { wonIds.add(String(w.id).trim().toLowerCase()); }); });
+        mainPrizePool = allCheckedInList.filter(function(emp) {
+          const k = String(emp.id).trim().toLowerCase();
+          return !wonIds.has(k) && !currentPrizeVoided.includes(k);
+        });
+        statusText.innerHTML = "🎁 【" + prizeName + "】（主獎池）目標 " + currentLimit + " 名 | 已抽 " + currentCount + " 名 | 尚具主獎資格：<span class='text-yellow-300 font-bold'>" + mainPrizePool.length + "</span> 位";
+        drawBtn.disabled = mainPrizePool.length === 0;
+      }
+    }
+
+    function setControlsLocked(locked) {
+      isDrawing = locked;
+      document.getElementById("draw-btn").disabled = locked;
+      document.getElementById("prize-select").disabled = locked;
+      document.getElementById("refresh-btn").disabled = locked;
+    }
+
+    async function saveSingleWinnerWithRetry(prizeName, winner, maxRetries = 2) {
+      const url = WEB_APP_URL + "?action=saveWinner&prize=" + encodeURIComponent(prizeName) + "&empId=" + encodeURIComponent(winner.id) + "&empName=" + encodeURIComponent(winner.name) + "&_t=" + Date.now();
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        try {
+          const res = await fetch(url);
+          const data = await res.json();
+          if (data && data.status === "success") return true;
+        } catch (err) {}
+        if (attempt < maxRetries) await sleep(450 * (attempt + 1));
+      }
+      return false;
+    }
+
+    async function saveWinnersSequentially(prizeName, winnersList) {
+      const failedList = [];
+      for (let i = 0; i < winnersList.length; i++) {
+        const ok = await saveSingleWinnerWithRetry(prizeName, winnersList[i]);
+        if (!ok) failedList.push(winnersList[i]);
+        if (i < winnersList.length - 1) await sleep(180);
+      }
+      return failedList;
+    }
+
+    async function saveWinnersBatchWithFallback(prizeName, winnersList) {
+      if (!winnersList.length) return [];
+      const payload = winnersList.map(function(w) { return { prize: prizeName, empId: w.id, empName: w.name }; });
+      try {
+        const batchUrl = WEB_APP_URL + "?action=saveWinnersBatch&items=" + encodeURIComponent(JSON.stringify(payload)) + "&_t=" + Date.now();
+        if (batchUrl.length < 7000) {
+          const res = await fetch(batchUrl);
+          const data = await res.json();
+          if (data && data.status === "success") return [];
+        }
+      } catch (err) {}
+      return await saveWinnersSequentially(prizeName, winnersList);
+    }
+
+    // 慢版逐碼揭曉（洗牌 1.65 秒 → 每碼跳動 8 次 + 停頓 260ms → 位間停頓 1.8 秒）
+    async function runCharByCharReveal(prizeName, selectedWinners, candidatePool) {
+      const winnerIdEl = document.getElementById("winner-id");
+      const winnerNameEl = document.getElementById("winner-name");
+      const statusText = document.getElementById("status-text");
+      const stageBox = document.getElementById("stage-box");
+      const chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+      const completed = [];
+      const failed = [];
+
+      stageBox.classList.add("border-yellow-400", "bg-yellow-500/10");
+      setPayoutBanner(prizeName);
+
+      for (let idx = 0; idx < selectedWinners.length; idx++) {
+        const winner = selectedWinners[idx];
+        const targetId = String(winner.id).trim();
+        statusText.innerHTML = "🥁 正在抽出【" + prizeName + "】第 <span class='text-yellow-300 font-bold'>" + (idx + 1) + " / " + selectedWinners.length + "</span> 位幸運得主...";
+
+        // 1. 候選名單洗牌暖身（22 * 75ms ≈ 1.65 秒）
+        for (let r = 0; r < 22; r++) {
+          const randEmp = candidatePool[Math.floor(Math.random() * candidatePool.length)];
+          winnerIdEl.innerHTML = '<div class="text-slate-300 text-sm">候選名單高速洗牌中...</div>';
+          winnerNameEl.innerHTML = '<span class="font-mono text-amber-200">' + escapeAttr(randEmp.id) + " · " + escapeAttr(randEmp.name) + "</span>";
+          if (r % 2 === 0) playTick(r % 6);
+          await sleep(75);
+        }
+
+        // 2. 工號逐碼鎖定
+        for (let pos = 0; pos <= targetId.length; pos++) {
+          const subRolls = pos === targetId.length ? 1 : 8;
+          for (let s = 0; s < subRolls; s++) {
+            let displayChars = "";
+            for (let cIdx = 0; cIdx < targetId.length; cIdx++) {
+              if (cIdx < pos) displayChars += '<span class="text-yellow-300 mx-0.5">' + escapeAttr(targetId[cIdx]) + "</span>";
+              else displayChars += '<span class="text-slate-500 mx-0.5">' + chars[Math.floor(Math.random() * chars.length)] + "</span>";
+            }
+            winnerIdEl.innerHTML = '<div class="text-indigo-200 text-base">【' + escapeAttr(prizeName) + '】第 ' + (idx + 1) + ' 位得獎工號鎖定中</div>';
+            winnerNameEl.innerHTML = '<div class="font-mono text-4xl md:text-6xl tracking-widest">' + displayChars + "</div>";
+            if (pos < targetId.length && s % 2 === 0) playTick(pos + s);
+            await sleep(90);
+          }
+          if (pos < targetId.length) playLock();
+          await sleep(260);
+        }
+
+        completed.push(winner);
+        allWinners[prizeName].push(winner);
+        updateWinnerUI();
+        playFanfare();
+        const ok = await saveSingleWinnerWithRetry(prizeName, winner);
+        if (!ok) failed.push(winner);
+
+        winnerIdEl.innerHTML = renderWinnerCardsGrid(completed);
+        winnerNameEl.innerHTML = '<div class="text-lg md:text-2xl text-yellow-300">🎉 已抽出 ' + completed.length + " 位 🎉</div>";
+        if (idx < selectedWinners.length - 1) await sleep(1800);
+      }
+
+      stageBox.classList.remove("border-yellow-400", "bg-yellow-500/10");
+      if (failed.length > 0) alert("⚠️ 有 " + failed.length + " 筆中獎紀錄網路同步失敗，請稍後按「重新整理資料」。");
+    }
+
+    // 慢版洗牌 2.5 秒 → 依序彈出卡片（≤20 人間隔 0.4 秒，>20 人間隔 0.28 秒；背景同步批次寫入試算表）
+    async function runShuffleAndStaggerReveal(prizeName, selectedWinners, candidatePool) {
+      const winnerIdEl = document.getElementById("winner-id");
+      const winnerNameEl = document.getElementById("winner-name");
+      const statusText = document.getElementById("status-text");
+      const stageBox = document.getElementById("stage-box");
+
+      // 背景立刻送出批次寫入
+      const savePromise = saveWinnersBatchWithFallback(prizeName, selectedWinners);
+
+      stageBox.classList.add("border-amber-400/70", "bg-amber-500/5");
+      document.getElementById("payout-banner").classList.add("hidden");
+      statusText.innerHTML = "🎲 【" + prizeName + "】幸運洗牌中...";
+
+      // 1. 洗牌暖身約 2.5 秒（36 * 70ms = 2520ms）
+      for (let r = 0; r < 36; r++) {
+        const randEmp = candidatePool[Math.floor(Math.random() * candidatePool.length)];
+        winnerIdEl.innerHTML = '<div class="text-indigo-200 text-sm">【' + escapeAttr(prizeName) + '】幸運名單高速洗牌中...</div>';
+        winnerNameEl.innerHTML = '<span class="font-mono text-3xl md:text-5xl text-amber-200">' + escapeAttr(randEmp.id) + " · " + escapeAttr(randEmp.name) + "</span>";
+        if (r % 2 === 0) playTick(r % 8);
+        await sleep(70);
+      }
+
+      // 2. 依序彈出得獎卡片
+      setPayoutBanner(prizeName);
+      const total = selectedWinners.length;
+      const colsClass = getGridColsClass(total);
+      const isSingle = total === 1;
+      const stepDelay = total > 20 ? 280 : 400;
+
+      winnerIdEl.innerHTML = '<div id="stagger-grid" class="grid ' + colsClass + ' gap-2.5 w-full"></div>';
+      const gridEl = document.getElementById("stagger-grid");
+
+      for (let i = 0; i < total; i++) {
+        const w = selectedWinners[i];
+        allWinners[prizeName].push(w);
+        gridEl.insertAdjacentHTML("beforeend", buildSingleCardHtml(w, isSingle));
+        winnerNameEl.innerHTML = '<div class="text-lg md:text-2xl text-yellow-300">🎉 已揭曉 ' + (i + 1) + " / " + total + " 位 🎉</div>";
+        playPop(i);
+        if (i < total - 1) await sleep(stepDelay);
+      }
+
+      playFanfare();
+      updateWinnerUI();
+      stageBox.classList.remove("border-amber-400/70", "bg-amber-500/5");
+
+      const failedList = await savePromise;
+      if (failedList.length > 0) {
+        alert("⚠️ 有 " + failedList.length + " 筆中獎紀錄寫入失敗，請按「重新整理資料」。");
+      }
+    }
+
+    async function startBatchDraw() {
+      if (isDrawing) return;
+      ensureAudioCtx(); // 點擊抽獎按鈕時解鎖瀏覽器音效權限
+
+      const prizeName = document.getElementById("prize-select").value;
+      const cfg = getPrizeConfig(prizeName);
+      const currentLimit = getLimit(prizeName);
+      const currentCount = (allWinners[prizeName] || []).length;
+      const needCount = currentLimit - currentCount;
+      const activePool = cfg.pool === "加碼池" ? bonusPool : mainPrizePool;
+      if (!activePool || activePool.length === 0) return alert("目前該獎項已經沒有符合資格的人囉！");
+
+      const drawCount = Math.min(needCount, activePool.length);
+      const shuffled = activePool.slice();
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const t = shuffled[i]; shuffled[i] = shuffled[j]; shuffled[j] = t;
+      }
+      const selectedWinners = shuffled.slice(0, drawCount);
+      const mode = getRevealMode(prizeName);
+
+      setControlsLocked(true);
+      try {
+        if (mode === "CHAR_BY_CHAR") {
+          await runCharByCharReveal(prizeName, selectedWinners, activePool);
+        } else {
+          await runShuffleAndStaggerReveal(prizeName, selectedWinners, activePool);
+        }
+      } finally {
+        setControlsLocked(false);
+        updatePoolDisplay(false);
+      }
+    }
+
+    async function voidSingleWinner(prizeName, empId, empName) {
+      if (isDrawing) return;
+      if (!confirm("⚠️ 確定要作廢【" + prizeName + "】的得獎者：" + empName + "（" + empId + "）嗎？")) return;
+      const idLower = String(empId).trim().toLowerCase();
+      allWinners[prizeName] = (allWinners[prizeName] || []).filter(function(w) { return String(w.id).trim().toLowerCase() !== idLower; });
+      if (!voidedByPrize[prizeName]) voidedByPrize[prizeName] = [];
+      if (!voidedByPrize[prizeName].includes(idLower)) voidedByPrize[prizeName].push(idLower);
+      updateWinnerUI();
+      updatePoolDisplay(false);
+      try {
+        await fetch(WEB_APP_URL + "?action=voidWinner&prize=" + encodeURIComponent(prizeName) + "&empId=" + encodeURIComponent(empId) + "&_t=" + Date.now());
+      } catch (err) {}
+    }
+
+    function updateWinnerUI() {
+      prizesConfig.forEach(function(p) {
+        const ul = document.getElementById("list-" + encodeURIComponent(p.name));
+        if (!ul) return;
+        ul.innerHTML = "";
+        const list = allWinners[p.name] || [];
+        if (!list.length) {
+          ul.innerHTML = '<li class="text-slate-500 italic text-center py-2">尚未開獎</li>';
+        } else {
+          list.forEach(function(w) {
+            const li = document.createElement("li");
+            li.className = "bg-white/5 px-2 py-1 rounded flex items-center justify-between gap-1";
+            li.innerHTML = '<span class="truncate">' + escapeAttr(w.name) + ' <span class="font-mono text-slate-400">' + escapeAttr(w.id) + "</span></span>";
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "text-slate-500 hover:text-rose-400 px-1.5 py-0.5 rounded text-[11px] font-bold";
+            btn.textContent = "✕";
+            btn.onclick = function() { voidSingleWinner(p.name, w.id, w.name); };
+            li.appendChild(btn);
+            ul.appendChild(li);
+          });
+        }
+      });
+    }
+  </script>
+</body>
+</html>

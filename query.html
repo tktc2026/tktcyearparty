@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>尾牙中獎查詢</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen p-4 md:p-8 flex items-center justify-center">
+  <div class="max-w-xl w-full bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-5 shadow-2xl">
+    <div class="text-center">
+      <div class="text-xs text-amber-300 font-bold">台灣康肯環保設備股份有限公司</div>
+      <h1 class="text-2xl md:text-3xl font-extrabold text-yellow-400 mt-1">🔎 尾牙中獎查詢</h1>
+    </div>
+
+    <div class="flex gap-2">
+      <input id="emp-input" onkeydown="if(event.key==='Enter')searchEmp()" placeholder="請輸入工號或姓名"
+        class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-base focus:outline-none focus:border-amber-400" />
+      <button type="button" onclick="searchEmp()" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold px-6 py-3 rounded-xl">查詢</button>
+    </div>
+
+    <div id="result-box" class="space-y-3 text-sm text-slate-300">
+      <div class="text-center text-slate-500 py-6">輸入工號或姓名即可查詢報到資格與中獎領獎方式</div>
+    </div>
+  </div>
+
+  <script>
+    const WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzwJUS6uq1-Xf8_et7200ODZ1Ljpxja6iL1jD8bWx_vZboAI6qN8yG3C3mwdzEFgSmS/exec";
+    const STAGE_NOTE = "請先上台領獎，並攜帶身分證件至服務台簽名";
+    const ONSITE_NOTE = "現場領獎（請攜帶身分證件至服務台）";
+    const PAYOUT_NOTE = "2027年1月22日(五) 匯入薪資帳戶";
+
+    let prizeMap = {};
+    let mainTotalSlots = 0;
+
+    function escHtml(v) {
+      return String(v ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+    }
+
+    function getPrizeAmount(prize) {
+      if (prize === "第十二獎") return 1200;
+      if (prize === "新人獎") return 600;
+      const cfg = prizeMap[prize];
+      if (cfg && Number(cfg.amount) > 0) return Number(cfg.amount);
+      const m = String(prize).match(/(\d+)\s*元/);
+      return m ? Number(m[1]) : 0;
+    }
+
+    function getPayoutInfo(prize) {
+      if (prize === "新人獎" || prize === "第十二獎") return { type: "payroll", text: PAYOUT_NOTE };
+      const cfg = prizeMap[prize] || {};
+      const raw = String(cfg.payout || "").trim();
+      if (raw.includes("上台")) return { type: "stage", text: STAGE_NOTE };
+      if (raw.includes("現場")) return { type: "onsite", text: ONSITE_NOTE };
+      if (raw.includes("匯入") || raw.includes("薪資")) return { type: "payroll", text: PAYOUT_NOTE };
+      if (prize === "協理獎-8000元" || prize === "經理獎-5000元") return { type: "onsite", text: ONSITE_NOTE };
+      return getPrizeAmount(prize) >= 10000 ? { type: "onsite", text: ONSITE_NOTE } : { type: "payroll", text: PAYOUT_NOTE };
+    }
+
+    function buildPrizeCardHtml(prizeName) {
+      const amount = getPrizeAmount(prizeName);
+      const info = getPayoutInfo(prizeName);
+      const cardStyle = info.type === "stage"
+        ? "bg-amber-950/30 border-amber-500/50"
+        : info.type === "onsite"
+          ? "bg-rose-950/30 border-rose-500/40"
+          : "bg-emerald-950/30 border-emerald-500/40";
+      const textStyle = info.type === "stage"
+        ? "text-amber-200 font-bold"
+        : info.type === "onsite"
+          ? "text-rose-200 font-bold"
+          : "text-emerald-200";
+      const icon = (prizeName === "新人獎" || prizeName === "第十二獎") ? "🎁 " : "🏆 ";
+      const amountBadge = amount > 0
+        ? '<span class="font-mono font-black text-emerald-300 bg-slate-950/60 border border-white/10 px-2.5 py-0.5 rounded-lg text-sm">NT$ ' + amount.toLocaleString() + '</span>'
+        : "";
+
+      return '<div class="p-3.5 rounded-xl border ' + cardStyle + '">' +
+        '<div class="flex items-center justify-between gap-2 flex-wrap">' +
+          '<div class="font-bold text-yellow-300 text-base">' + icon + escHtml(prizeName) + '</div>' +
+          amountBadge +
+        '</div>' +
+        '<div class="text-xs mt-1.5 ' + textStyle + '">' + escHtml(info.text) + '</div>' +
+      '</div>';
+    }
+
+    async function searchEmp() {
+      const kw = document.getElementById("emp-input").value.trim().toLowerCase();
+      const box = document.getElementById("result-box");
+      if (!kw) return;
+      box.innerHTML = '<div class="text-center text-slate-400 py-4">⏳ 查詢中...</div>';
+
+      try {
+        const sep = WEB_APP_URL.includes("?") ? "&" : "?";
+        const [resP, resW] = await Promise.all([
+          fetch(WEB_APP_URL + sep + "action=getPrizes&_t=" + Date.now()),
+          fetch(WEB_APP_URL + sep + "action=getWinners&_t=" + Date.now())
+        ]);
+        const dataP = await resP.json();
+        const dataW = await resW.json();
+        if (dataW.status !== "success") throw new Error("查詢失敗");
+
+        prizeMap = {};
+        mainTotalSlots = 0;
+        if (dataP.status === "success" && Array.isArray(dataP.prizes)) {
+          dataP.prizes.forEach(function(p) {
+            prizeMap[p.name] = p;
+            if (String(p.pool || "主獎池").trim() !== "加碼池") mainTotalSlots += Number(p.quota) || 0;
+          });
+        }
+
+        const employees = dataW.employees || [];
+        const winners = dataW.winners || [];
+        const matchedEmps = employees.filter(function(e) {
+          return String(e.id || "").toLowerCase() === kw || String(e.name || "").toLowerCase().includes(kw);
+        });
+
+        if (!matchedEmps.length) {
+          box.innerHTML = '<div class="text-center text-rose-300 py-4">查無此工號或姓名</div>';
+          return;
+        }
+
+        const mainDrawnIds = new Set();
+        let mainDrawnCount = 0;
+        let hasPersistedTwelfth = false;
+        winners.forEach(function(w) {
+          const k = String(w.id || "").trim().toLowerCase();
+          const prize = String(w.prize || "").trim();
+          if (prize === "第十二獎") { hasPersistedTwelfth = true; return; }
+          const pool = (prizeMap[prize] && prizeMap[prize].pool) || (prize.includes("加碼") ? "加碼池" : "主獎池");
+          if (pool !== "加碼池") { mainDrawnIds.add(k); mainDrawnCount++; }
+        });
+
+        const mainFinished = mainTotalSlots > 0 && mainDrawnCount >= mainTotalSlots;
+
+        box.innerHTML = matchedEmps.map(function(emp) {
+          const k = String(emp.id || "").trim().toLowerCase();
+          const cards = [];
+
+          winners.filter(function(w) { return String(w.id || "").trim().toLowerCase() === k; }).forEach(function(w) {
+            cards.push(buildPrizeCardHtml(w.prize));
+          });
+
+          if (String(emp.status || "").trim() === "已報到" && emp.eligibility === "新人獎資格") {
+            cards.push(buildPrizeCardHtml("新人獎"));
+          }
+
+          if (!hasPersistedTwelfth && mainFinished && String(emp.status || "").trim() === "已報到" && emp.eligibility === "正式抽獎資格" && !mainDrawnIds.has(k)) {
+            cards.push(buildPrizeCardHtml("第十二獎"));
+          }
+
+          return '<div class="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-2.5">' +
+            '<div class="flex justify-between items-center">' +
+              '<span class="font-bold text-white">' + escHtml(emp.name) + ' <span class="font-mono text-slate-400">(' + escHtml(emp.id) + ')</span></span>' +
+              '<span class="text-xs text-sky-300">' + escHtml(emp.status || "未報到") + '</span>' +
+            '</div>' +
+            '<div class="text-xs text-slate-400">' + escHtml(emp.dept || "-") + ' · ' + escHtml(emp.eligibility || "-") + '</div>' +
+            (cards.length ? cards.join("") : '<div class="text-xs text-slate-500 pt-1">目前尚無中獎紀錄</div>') +
+          '</div>';
+        }).join("");
+      } catch (err) {
+        box.innerHTML = '<div class="text-center text-rose-300 py-4">查詢失敗：' + escHtml(err.message) + '</div>';
+      }
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>尾牙後台｜中獎核對與報到總覽</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen p-4 md:p-6">
+  <div class="max-w-7xl mx-auto space-y-5">
+    <header class="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <div class="text-xs text-amber-300 font-bold">工作人員後台 · 台灣康肯環保設備股份有限公司</div>
+        <h1 class="text-2xl font-extrabold mt-1">📋 中獎核對與報到總覽</h1>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" onclick="loadAdminData()" class="bg-indigo-600 hover:bg-indigo-500 px-4 py-2 rounded-xl text-sm font-bold">🔄 重新同步</button>
+        <button type="button" id="btn-write-12th" onclick="writeTwelfthPrizeToSheet()" class="bg-amber-600 hover:bg-amber-500 px-4 py-2 rounded-xl text-sm font-bold">✍️ 寫入第十二獎至試算表</button>
+        <button type="button" onclick="exportCSV()" class="bg-emerald-600 hover:bg-emerald-500 px-4 py-2 rounded-xl text-sm font-bold">📥 匯出 CSV</button>
+        <button type="button" onclick="clearVerifiedCurrent()" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-xl text-xs font-bold text-slate-300">🧹 清除本場核對勾選</button>
+      </div>
+    </header>
+
+    <section class="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="text-xs text-slate-400">現場抽獎人次</div>
+        <div id="stat-draw" class="text-2xl font-black text-yellow-400 font-mono mt-1">0 / 0</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="text-xs text-slate-400">抽獎獎金合計</div>
+        <div id="stat-amount" class="text-2xl font-black text-emerald-400 font-mono mt-1">NT$ 0</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="text-xs text-slate-400">已核對領取數</div>
+        <div id="stat-verified" class="text-2xl font-black text-amber-300 font-mono mt-1">0 / 0</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+        <div class="text-xs text-slate-400">報到／未報到</div>
+        <div id="stat-checkin" class="text-sm font-bold text-sky-300 mt-2">已報到 0 / 未報到 0</div>
+      </div>
+    </section>
+
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+        <div class="flex gap-2">
+          <button type="button" id="btn-tab-winners" onclick="switchTab('WINNERS')" class="bg-amber-500 text-slate-950 px-4 py-2 rounded-xl text-sm font-extrabold">
+            🏆 中獎名單 (<span id="cnt-winners">0</span>)
+          </button>
+          <button type="button" id="btn-tab-unchecked" onclick="switchTab('UNCHECKED')" class="bg-slate-800 text-slate-300 px-4 py-2 rounded-xl text-sm font-extrabold">
+            📋 未報到名單 (<span id="cnt-unchecked">0</span>)
+          </button>
+        </div>
+        <div id="sync-msg" class="text-xs text-slate-400">⏳ 尚未同步</div>
+      </div>
+
+      <div class="flex flex-col sm:flex-row gap-2">
+        <select id="sel-prize" onchange="renderView()" class="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm">
+          <option value="ALL">全部獎項</option>
+        </select>
+        <input id="txt-search" oninput="renderView()" placeholder="搜尋工號、姓名或部門..." class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm" />
+      </div>
+    </section>
+
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl overflow-x-auto">
+      <table class="w-full text-left text-sm border-collapse">
+        <thead id="tbl-head" class="bg-slate-800 text-slate-300 text-xs border-b border-slate-700"></thead>
+        <tbody id="tbl-body" class="divide-y divide-slate-800"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <script>
+    const WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzwJUS6uq1-Xf8_et7200ODZ1Ljpxja6iL1jD8bWx_vZboAI6qN8yG3C3mwdzEFgSmS/exec";
+    const STAGE_NOTE = "請先上台領獎，並攜帶身分證件至服務台簽名";
+    const ONSITE_NOTE = "現場領獎（請攜帶身分證件至服務台）";
+    const PAYOUT_NOTE = "2027年1月22日(五) 匯入薪資帳戶";
+    const STORE_KEY = "tktc_admin_verified_v2_" + WEB_APP_URL.slice(-12);
+
+    let prizeAmountMap = {}, prizePoolMap = {}, prizePayoutMap = {};
+    let totalSlots = 0, mainTotalSlots = 0;
+    let currentTab = "WINNERS";
+    let winnerRows = [], uncheckedRows = [], verified = {};
+
+    function loadVerified() { try { verified = JSON.parse(localStorage.getItem(STORE_KEY) || "{}"); } catch (e) { verified = {}; } }
+    function saveVerified() { try { localStorage.setItem(STORE_KEY, JSON.stringify(verified)); } catch (e) {} }
+    function clearVerifiedCurrent() {
+      if (!confirm("確定要清除目前這個後端網址底下的所有已核對勾選紀錄嗎？")) return;
+      verified = {}; saveVerified(); updateVerifiedStat(); renderView();
+    }
+    function escHtml(v) {
+      return String(v ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+    }
+    function csvCell(v) { return '"' + String(v ?? "").replace(/"/g, '""') + '"'; }
+    loadVerified();
+
+    function getAmount(prize) {
+      if (prize === "第十二獎") return 1200;
+      if (prize === "新人獎") return 600;
+      if (prizeAmountMap[prize] !== undefined) return prizeAmountMap[prize];
+      const m = String(prize).match(/(\d+)\s*元/);
+      return m ? Number(m[1]) : 0;
+    }
+
+    function getPayoutNote(prize, amount) {
+      if (prize === "新人獎" || prize === "第十二獎") return PAYOUT_NOTE;
+      const raw = String(prizePayoutMap[prize] || "").trim();
+      if (raw.includes("上台")) return STAGE_NOTE;
+      if (raw.includes("現場")) return ONSITE_NOTE;
+      if (raw.includes("匯入") || raw.includes("薪資")) return PAYOUT_NOTE;
+      if (prize === "協理獎-8000元" || prize === "經理獎-5000元") return ONSITE_NOTE;
+      return (Number(amount) || 0) >= 10000 ? ONSITE_NOTE : PAYOUT_NOTE;
+    }
+
+    function populatePrizeFilter(prizes) {
+      const sel = document.getElementById("sel-prize");
+      const prev = sel.value;
+      const opts = ['<option value="ALL">全部獎項</option>'];
+      prizes.forEach(function(p) { opts.push('<option value="' + escHtml(p.name) + '">' + escHtml(p.name) + '</option>'); });
+      opts.push('<option value="新人獎">新人獎 (600元)</option>');
+      opts.push('<option value="第十二獎">第十二獎 (1,200元)</option>');
+      sel.innerHTML = opts.join("");
+      if (prev && Array.from(sel.options).some(function(o) { return o.value === prev; })) sel.value = prev;
+    }
+
+    function switchTab(tab) {
+      currentTab = tab;
+      document.getElementById("btn-tab-winners").className = tab === "WINNERS" ? "bg-amber-500 text-slate-950 px-4 py-2 rounded-xl text-sm font-extrabold" : "bg-slate-800 text-slate-300 px-4 py-2 rounded-xl text-sm font-extrabold";
+      document.getElementById("btn-tab-unchecked").className = tab === "UNCHECKED" ? "bg-sky-500 text-slate-950 px-4 py-2 rounded-xl text-sm font-extrabold" : "bg-slate-800 text-slate-300 px-4 py-2 rounded-xl text-sm font-extrabold";
+      document.getElementById("sel-prize").classList.toggle("hidden", tab !== "WINNERS");
+      renderView();
+    }
+
+    function toggleCheck(key) {
+      if (verified[key]) delete verified[key];
+      else verified[key] = new Date().toLocaleTimeString("zh-TW", { hour12: false });
+      saveVerified(); updateVerifiedStat(); renderView();
+    }
+
+    function updateVerifiedStat() {
+      const done = winnerRows.filter(function(r) { return Boolean(verified[r.key]); }).length;
+      document.getElementById("stat-verified").textContent = done + " / " + winnerRows.length;
+    }
+
+    async function writeTwelfthPrizeToSheet() {
+      if (!confirm("確定要將「第十二獎」寫入 Google 試算表的 Winners 分頁嗎？")) return;
+      const btn = document.getElementById("btn-write-12th");
+      const msg = document.getElementById("sync-msg");
+      btn.disabled = true;
+      msg.textContent = "⏳ 正在結算並寫入第十二獎...";
+      try {
+        const sep = WEB_APP_URL.includes("?") ? "&" : "?";
+        const res = await fetch(WEB_APP_URL + sep + "action=generateTwelfthPrize&_t=" + Date.now());
+        const data = await res.json();
+        if (data.status !== "success") throw new Error(data.message || "寫入失敗");
+        alert("✅ " + data.message);
+        await loadAdminData();
+      } catch (err) {
+        alert("❌ 寫入第十二獎失敗：" + err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function loadAdminData() {
+      const msg = document.getElementById("sync-msg");
+      msg.textContent = "⏳ 同步中...";
+      try {
+        const sep = WEB_APP_URL.includes("?") ? "&" : "?";
+        const [resPrizes, resWinners] = await Promise.all([
+          fetch(WEB_APP_URL + sep + "action=getPrizes&_t=" + Date.now()),
+          fetch(WEB_APP_URL + sep + "action=getWinners&_t=" + Date.now())
+        ]);
+        const dataPrizes = await resPrizes.json();
+        const data = await resWinners.json();
+        if (data.status !== "success") throw new Error(data.message || "讀取失敗");
+
+        prizeAmountMap = {}; prizePoolMap = {}; prizePayoutMap = {};
+        totalSlots = 0; mainTotalSlots = 0;
+        if (dataPrizes.status === "success" && Array.isArray(dataPrizes.prizes)) {
+          dataPrizes.prizes.forEach(function(p) {
+            const q = Number(p.quota) || 0;
+            const poolType = String(p.pool || "主獎池").trim();
+            prizeAmountMap[p.name] = Number(p.amount) || 0;
+            prizePoolMap[p.name] = poolType;
+            prizePayoutMap[p.name] = String(p.payout || "").trim();
+            totalSlots += q;
+            if (poolType !== "加碼池") mainTotalSlots += q;
+          });
+          populatePrizeFilter(dataPrizes.prizes);
+        }
+
+        const winners = data.winners || [];
+        const employees = data.employees || [];
+        const empMap = {};
+        let checkedInCount = 0;
+        const unchk = [];
+
+        employees.forEach(function(e) {
+          const k = String(e.id || "").trim().toLowerCase();
+          empMap[k] = e;
+          if (String(e.status || "").trim() === "已報到") checkedInCount++;
+          else unchk.push({ id: String(e.id || "").trim(), name: String(e.name || "").trim(), dept: e.dept || "-", elig: e.eligibility || "-" });
+        });
+        uncheckedRows = unchk;
+
+        const list = [];
+        let drawAmt = 0, liveDrawCount = 0, mainDrawnCount = 0, hasPersistedTwelfth = false;
+        const mainDrawnIds = new Set();
+
+        winners.forEach(function(w) {
+          const k = String(w.id || "").trim().toLowerCase();
+          const prizeName = String(w.prize || "").trim();
+          const emp = empMap[k] || {};
+          const amt = getAmount(prizeName);
+
+          if (prizeName === "第十二獎") {
+            hasPersistedTwelfth = true;
+            list.push({ key: "第十二獎__" + k, prize: "第十二獎", id: String(w.id || "").trim(), name: String(w.name || "").trim() || emp.name || "", dept: emp.dept || "-", amount: 1200, note: PAYOUT_NOTE + "（已寫入名單）" });
+            return;
+          }
+
+          liveDrawCount++;
+          drawAmt += amt;
+          const poolType = prizePoolMap[prizeName] || (prizeName.includes("加碼") ? "加碼池" : "主獎池");
+          if (poolType !== "加碼池") { mainDrawnIds.add(k); mainDrawnCount++; }
+          list.push({ key: prizeName + "__" + k, prize: prizeName, id: String(w.id || "").trim(), name: String(w.name || "").trim() || emp.name || "", dept: emp.dept || "-", amount: amt, note: getPayoutNote(prizeName, amt) });
+        });
+
+        employees.forEach(function(e) {
+          if (String(e.status || "").trim() === "已報到" && e.eligibility === "新人獎資格") {
+            const idStr = String(e.id || "").trim();
+            list.push({ key: "新人獎__" + idStr.toLowerCase(), prize: "新人獎", id: idStr, name: String(e.name || "").trim(), dept: e.dept || "-", amount: 600, note: PAYOUT_NOTE });
+          }
+        });
+
+        const mainPoolFinished = mainTotalSlots > 0 && mainDrawnCount >= mainTotalSlots;
+        if (!hasPersistedTwelfth && mainPoolFinished) {
+          employees.forEach(function(e) {
+            const idStr = String(e.id || "").trim();
+            const k = idStr.toLowerCase();
+            if (String(e.status || "").trim() === "已報到" && e.eligibility === "正式抽獎資格" && !mainDrawnIds.has(k)) {
+              list.push({ key: "第十二獎__" + k, prize: "第十二獎", id: idStr, name: String(e.name || "").trim(), dept: e.dept || "-", amount: 1200, note: PAYOUT_NOTE });
+            }
+          });
+        }
+
+        winnerRows = list;
+        document.getElementById("stat-draw").textContent = liveDrawCount + " / " + totalSlots;
+        document.getElementById("stat-amount").textContent = "NT$ " + drawAmt.toLocaleString();
+        document.getElementById("stat-checkin").textContent = "已報到 " + checkedInCount + " / 未報到 " + uncheckedRows.length;
+        document.getElementById("cnt-winners").textContent = winnerRows.length;
+        document.getElementById("cnt-unchecked").textContent = uncheckedRows.length;
+        updateVerifiedStat();
+        msg.textContent = "✅ 已同步（" + new Date().toLocaleTimeString("zh-TW", { hour12: false }) + "）";
+        renderView();
+      } catch (err) {
+        msg.textContent = "❌ 同步失敗：" + err.message;
+      }
+    }
+
+    function getFilteredWinners() {
+      const p = document.getElementById("sel-prize").value;
+      const kw = document.getElementById("txt-search").value.trim().toLowerCase();
+      return winnerRows.filter(function(r) {
+        if (p !== "ALL" && r.prize !== p) return false;
+        if (!kw) return true;
+        return r.id.toLowerCase().includes(kw) || r.name.toLowerCase().includes(kw) || r.dept.toLowerCase().includes(kw);
+      });
+    }
+
+    function getFilteredUnchecked() {
+      const kw = document.getElementById("txt-search").value.trim().toLowerCase();
+      return uncheckedRows.filter(function(e) {
+        if (!kw) return true;
+        return e.id.toLowerCase().includes(kw) || e.name.toLowerCase().includes(kw) || e.dept.toLowerCase().includes(kw);
+      });
+    }
+
+    function renderView() {
+      const head = document.getElementById("tbl-head");
+      const body = document.getElementById("tbl-body");
+      if (currentTab === "WINNERS") {
+        head.innerHTML = '<tr><th class="p-3 text-center">核對</th><th class="p-3">#</th><th class="p-3">獎項</th><th class="p-3">工號</th><th class="p-3">姓名</th><th class="p-3">部門</th><th class="p-3 text-right">金額</th><th class="p-3">領獎方式／說明</th></tr>';
+        const rows = getFilteredWinners();
+        if (!rows.length) { body.innerHTML = '<tr><td colspan="8" class="p-8 text-center text-slate-400">無符合條件的資料</td></tr>'; return; }
+        body.innerHTML = rows.map(function(r, i) {
+          const t = verified[r.key] || "";
+          const safeKey = encodeURIComponent(r.key);
+          const noteColor = r.note.includes("上台") ? "text-amber-300 font-bold" : r.note.includes("現場") ? "text-rose-300 font-bold" : "text-slate-300";
+          return '<tr class="' + (t ? "bg-emerald-950/20" : "") + '">' +
+            '<td class="p-3 text-center"><input type="checkbox" ' + (t ? "checked" : "") + ' onchange="toggleCheck(decodeURIComponent(\'' + safeKey + '\'))" class="w-4 h-4 accent-emerald-500 cursor-pointer"><div class="text-[10px] text-emerald-400">' + (t ? escHtml(t) : "未核對") + '</div></td>' +
+            '<td class="p-3 font-mono text-slate-400">' + (i + 1) + '</td>' +
+            '<td class="p-3 font-bold text-yellow-300">' + escHtml(r.prize) + '</td>' +
+            '<td class="p-3 font-mono">' + escHtml(r.id) + '</td>' +
+            '<td class="p-3 font-bold">' + escHtml(r.name) + '</td>' +
+            '<td class="p-3 text-slate-300">' + escHtml(r.dept) + '</td>' +
+            '<td class="p-3 text-right font-mono font-bold text-emerald-300">NT$ ' + Number(r.amount || 0).toLocaleString() + '</td>' +
+            '<td class="p-3 text-xs ' + noteColor + '">' + escHtml(r.note) + '</td></tr>';
+        }).join("");
+      } else {
+        head.innerHTML = '<tr><th class="p-3">#</th><th class="p-3">工號</th><th class="p-3">姓名</th><th class="p-3">部門</th><th class="p-3">資格</th><th class="p-3">狀態</th></tr>';
+        const rows = getFilteredUnchecked();
+        if (!rows.length) { body.innerHTML = '<tr><td colspan="6" class="p-8 text-center text-emerald-300 font-bold">🎉 沒有未報到人員</td></tr>'; return; }
+        body.innerHTML = rows.map(function(e, i) {
+          return '<tr><td class="p-3 font-mono text-slate-400">' + (i + 1) + '</td><td class="p-3 font-mono">' + escHtml(e.id) + '</td><td class="p-3 font-bold">' + escHtml(e.name) + '</td><td class="p-3 text-slate-300">' + escHtml(e.dept) + '</td><td class="p-3">' + escHtml(e.elig) + '</td><td class="p-3 text-rose-300 font-bold">尚未報到</td></tr>';
+        }).join("");
+      }
+    }
+
+    function exportCSV() {
+      const isWin = currentTab === "WINNERS";
+      const rows = isWin ? getFilteredWinners() : getFilteredUnchecked();
+      if (!rows.length) return alert("沒有可匯出的資料");
+      const headers = isWin ? ["序號","核對狀態","核對時間","獎項","工號","姓名","部門","金額","領獎方式／說明"] : ["序號","工號","姓名","部門","資格","狀態"];
+      const lines = rows.map(function(r, i) {
+        if (isWin) {
+          const t = verified[r.key] || "";
+          return [i+1, t?"已核對":"未核對", csvCell(t), csvCell(r.prize), csvCell(r.id), csvCell(r.name), csvCell(r.dept), r.amount, csvCell(r.note)].join(",");
+        }
+        return [i+1, csvCell(r.id), csvCell(r.name), csvCell(r.dept), csvCell(r.elig), "尚未報到"].join(",");
+      });
+      const blob = new Blob(["\uFEFF" + [headers.join(",")].concat(lines).join("\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = (isWin ? "尾牙中獎總覽_" : "尾牙未報到名單_") + new Date().toISOString().slice(0, 10) + ".csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    window.addEventListener("DOMContentLoaded", loadAdminData);
+  </script>
+</body>
+</html>

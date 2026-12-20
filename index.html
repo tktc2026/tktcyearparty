@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🎉 尾牙自主報到</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-100 flex flex-col items-center justify-between min-h-screen p-4">
+
+    <div class="bg-white p-6 md:p-8 rounded-2xl shadow-xl w-full max-w-md text-center my-auto">
+        <!-- 如需顯示公司 Logo，可取消下方註解並填入圖片檔名或網址 -->
+        <!-- <img src="logo.png" alt="台灣康肯 Logo" class="h-14 mx-auto object-contain mb-3"> -->
+
+        <h1 class="text-2xl font-bold text-slate-800 mb-2">🎉 尾牙自主報到</h1>
+        <p id="sub-title" class="text-slate-500 text-sm mb-6">請輸入您的員工編號完成報到</p>
+        
+        <div class="mb-4">
+            <input type="text" id="employeeIdInput" placeholder="請輸入員工編號 (例如 1001)" 
+                onkeypress="if(event.key === 'Enter') submitCheckIn()"
+                class="w-full px-4 py-3 border border-slate-300 rounded-xl text-center text-lg focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-200 disabled:text-slate-400">
+        </div>
+        
+        <button id="submit-btn" onclick="submitCheckIn()" 
+            class="w-full bg-blue-600 text-white font-bold py-3 rounded-xl hover:bg-blue-700 transition disabled:bg-slate-400 disabled:cursor-not-allowed">
+            確認報到
+        </button>
+
+        <div id="result-box" class="mt-4 p-4 rounded-xl bg-slate-50 text-slate-600 font-medium hidden">
+        </div>
+    </div>
+
+    <footer class="text-slate-400 text-xs mt-4">
+        台灣康肯環保設備股份有限公司 · 尾牙報到系統
+    </footer>
+
+    <script>
+        // 🛑 請把下方引號內的網址，換成您的 Google 網頁應用程式網址！
+        const WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzwJUS6uq1-Xf8_et7200ODZ1Ljpxja6iL1jD8bWx_vZboAI6qN8yG3C3mwdzEFgSmS/exec"; 
+
+        // 網頁一載入就先檢查是否已經開始抽獎（Winners 分頁已有中獎紀錄則截止報到）
+        window.onload = function() {
+            fetch(`${WEB_APP_URL}?action=getWinners`)
+            .then(response => response.json())
+            .then(data => {
+                if (data.status === 'success' && data.winners && data.winners.length > 0) {
+                    lockCheckInPage("🔒 抽獎活動已經開始，自主報到已截止！");
+                }
+            })
+            .catch(err => console.log("狀態檢查略過"));
+        };
+
+        function lockCheckInPage(msg) {
+            const input = document.getElementById('employeeIdInput');
+            const btn = document.getElementById('submit-btn');
+            const resultBox = document.getElementById('result-box');
+
+            input.disabled = true;
+            btn.disabled = true;
+            btn.innerHTML = "已截止報到";
+            
+            resultBox.className = "mt-4 p-4 rounded-xl bg-red-100 text-red-700 font-bold";
+            resultBox.innerHTML = msg;
+            resultBox.classList.remove('hidden');
+        }
+
+        function submitCheckIn() {
+            const empId = document.getElementById('employeeIdInput').value.trim();
+            const resultBox = document.getElementById('result-box');
+            const btn = document.getElementById('submit-btn');
+
+            if (!empId) {
+                alert('請先輸入員工編號！');
+                return;
+            }
+
+            btn.disabled = true;
+            resultBox.className = "mt-4 p-4 rounded-xl bg-yellow-100 text-yellow-800 font-bold";
+            resultBox.innerHTML = "⏳ 正在驗證中...";
+            resultBox.classList.remove('hidden');
+
+            fetch(`${WEB_APP_URL}?employeeId=${encodeURIComponent(empId)}`)
+            .then(response => response.json())
+            .then(data => {
+                if (data.status === 'success') {
+                    resultBox.className = "mt-4 p-4 rounded-xl bg-green-100 text-green-700 font-bold";
+                    resultBox.innerHTML = data.message;
+                } else if (data.status === 'already_checked_in') {
+                    resultBox.className = "mt-4 p-4 rounded-xl bg-orange-100 text-orange-800 font-bold";
+                    resultBox.innerHTML = data.message;
+                } else if (data.status === 'closed') {
+                    lockCheckInPage(`🔒 ${data.message}`);
+                    return;
+                } else {
+                    resultBox.className = "mt-4 p-4 rounded-xl bg-red-100 text-red-700 font-bold";
+                    resultBox.innerHTML = `❌ ${data.message}`;
+                }
+                btn.disabled = false;
+            })
+            .catch(error => {
+                resultBox.className = "mt-4 p-4 rounded-xl bg-red-100 text-red-700 font-bold";
+                resultBox.innerHTML = "❌ 網路連線錯誤，請再試一次";
+                btn.disabled = false;
+            });
+        }
+    </script>
+</body>
+</html>
