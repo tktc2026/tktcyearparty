@@ -19,10 +19,6 @@
     <header class="mb-4 flex flex-col items-center">
       <h1 class="text-3xl md:text-5xl font-extrabold mb-3 tracking-wide text-yellow-400">🏆 尾牙現場幸運大抽獎 🏆</h1>
 
-      <div id="quota-grid" class="w-full bg-white/5 backdrop-blur-md p-3 rounded-2xl border border-white/10 mb-3 grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2 text-xs">
-        <div class="col-span-full text-slate-400 py-2">正在讀取 Prizes 獎項清單...</div>
-      </div>
-
       <div class="w-full flex flex-wrap justify-center items-center gap-3 bg-white/10 backdrop-blur-md p-3 rounded-2xl border border-white/20">
         <span class="text-slate-300 font-bold">目前抽獎項目：</span>
         <select id="prize-select" onchange="handlePrizeChange()" class="bg-slate-900 text-yellow-300 font-bold text-base md:text-lg px-4 py-2 rounded-xl border border-yellow-500/50 focus:outline-none"></select>
@@ -52,6 +48,11 @@
     </div>
 
     <div id="winners-grid" class="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2 text-left"></div>
+
+    <!-- 名額設定區移至最下方 -->
+    <div id="quota-grid" class="w-full bg-white/5 backdrop-blur-md p-3 rounded-2xl border border-white/10 mt-6 grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2 text-xs">
+      <div class="col-span-full text-slate-400 py-2">正在讀取 Prizes 獎項清單...</div>
+    </div>
   </div>
 
   <footer class="text-slate-500 text-xs mt-6">
@@ -100,7 +101,6 @@
       }
     }
 
-    // 洗牌滾動短音（Tick）
     function playTick(pitchOffset) {
       const ctx = ensureAudioCtx();
       if (!ctx) return;
@@ -116,7 +116,6 @@
       osc.stop(ctx.currentTime + 0.05);
     }
 
-    // 逐碼鎖定沉穩音（Lock）
     function playLock() {
       const ctx = ensureAudioCtx();
       if (!ctx) return;
@@ -134,7 +133,6 @@
       osc.stop(now + 0.17);
     }
 
-    // 單張卡片彈出清脆音（Pop）
     function playPop(stepIndex) {
       const ctx = ensureAudioCtx();
       if (!ctx) return;
@@ -153,7 +151,6 @@
       osc.stop(now + 0.22);
     }
 
-    // 中獎歡呼和弦（Fanfare）
     function playFanfare() {
       const ctx = ensureAudioCtx();
       if (!ctx) return;
@@ -233,7 +230,7 @@
       return '<div class="animate-reveal bg-slate-900/80 border border-yellow-400/40 rounded-2xl ' + (isSingle ? "px-6 py-5" : "px-3 py-2.5") + ' text-center shadow">' +
         dept +
         '<div class="' + (isSingle ? "text-3xl md:text-4xl" : "text-lg md:text-xl") + ' font-black text-yellow-300 leading-tight">' + escapeAttr(w.name) + '</div>' +
-        '<div class="font-mono ' + (isSingle ? "text-xl md:text-2xl mt-1" : "text-sm mt-0.5") + ' text-amber-200">(' + escapeAttr(w.id) + ')</div>' +
+        '<div class="font-mono font-bold ' + (isSingle ? "text-2xl md:text-3xl mt-1.5" : "text-lg md:text-xl mt-1") + ' text-amber-200">(' + escapeAttr(w.id) + ')</div>' +
         '</div>';
     }
 
@@ -489,7 +486,6 @@
         const targetId = String(winner.id).trim();
         statusText.innerHTML = "🥁 正在抽出【" + prizeName + "】第 <span class='text-yellow-300 font-bold'>" + (idx + 1) + " / " + selectedWinners.length + "</span> 位幸運得主...";
 
-        // 1. 候選名單洗牌暖身（22 * 75ms ≈ 1.65 秒）
         for (let r = 0; r < 22; r++) {
           const randEmp = candidatePool[Math.floor(Math.random() * candidatePool.length)];
           winnerIdEl.innerHTML = '<div class="text-slate-300 text-sm">候選名單高速洗牌中...</div>';
@@ -498,7 +494,6 @@
           await sleep(75);
         }
 
-        // 2. 工號逐碼鎖定
         for (let pos = 0; pos <= targetId.length; pos++) {
           const subRolls = pos === targetId.length ? 1 : 8;
           for (let s = 0; s < subRolls; s++) {
@@ -539,14 +534,12 @@
       const statusText = document.getElementById("status-text");
       const stageBox = document.getElementById("stage-box");
 
-      // 背景立刻送出批次寫入
       const savePromise = saveWinnersBatchWithFallback(prizeName, selectedWinners);
 
       stageBox.classList.add("border-amber-400/70", "bg-amber-500/5");
       document.getElementById("payout-banner").classList.add("hidden");
       statusText.innerHTML = "🎲 【" + prizeName + "】幸運洗牌中...";
 
-      // 1. 洗牌暖身約 2.5 秒（36 * 70ms = 2520ms）
       for (let r = 0; r < 36; r++) {
         const randEmp = candidatePool[Math.floor(Math.random() * candidatePool.length)];
         winnerIdEl.innerHTML = '<div class="text-indigo-200 text-sm">【' + escapeAttr(prizeName) + '】幸運名單高速洗牌中...</div>';
@@ -555,7 +548,6 @@
         await sleep(70);
       }
 
-      // 2. 依序彈出得獎卡片
       setPayoutBanner(prizeName);
       const total = selectedWinners.length;
       const colsClass = getGridColsClass(total);
@@ -586,7 +578,7 @@
 
     async function startBatchDraw() {
       if (isDrawing) return;
-      ensureAudioCtx(); // 點擊抽獎按鈕時解鎖瀏覽器音效權限
+      ensureAudioCtx();
 
       const prizeName = document.getElementById("prize-select").value;
       const cfg = getPrizeConfig(prizeName);
